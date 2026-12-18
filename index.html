@@ -11,6 +11,9 @@
 	<meta property="og:type" content="website">
 	<meta name="twitter:card" content="summary">
 	<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📚</text></svg>">
+	<link rel="preload" href="fonts/anton-latin.woff2" as="font" type="font/woff2" crossorigin>
+	<link rel="preload" href="fonts/instrument-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+	<link rel="preconnect" href="https://covers.openlibrary.org" crossorigin>
 	<link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -20,6 +23,22 @@
   </header>
   <main>
   	<section id="view-home" data-route="/">
+  		<div class="hero">
+  			<div class="hero-copy">
+  				<p class="eyebrow">Millions of books · one search</p>
+  				<h2 class="hero-title"><span class="line">Browse millions.</span> <span class="line">Buy <em>the one.</em></span></h2>
+  				<button type="button" class="hero-search" data-open-search>
+  					<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+  					<span>Search titles, authors, subjects</span>
+  					<kbd>⌘K</kbd>
+  				</button>
+  			</div>
+  			<div class="hero-fan" aria-hidden="true"></div>
+  			<section class="spotlight-wrap" aria-label="Today's picks">
+  				<ul class="spotlight"></ul>
+  				<div class="spotlight-dots"></div>
+  			</section>
+  		</div>
   		<p id="home-status" aria-live="polite"></p>
   		<div id="home-rows"></div>
   	</section>
@@ -54,13 +73,24 @@
   		</div>
   		<button type="submit">Search</button>
   	</form>
-  	<p id="status" aria-live="polite">Search for a book to get started.</p>
+  	<p id="status" aria-live="polite"></p>
+  	<div id="search-empty">
+  		<p class="search-empty-title">Not sure where to start?</p>
+  		<div class="suggestions">
+  			<button type="button" class="chip" data-suggest="Ursula K. Le Guin">Ursula K. Le Guin</button>
+  			<button type="button" class="chip" data-suggest="Dune">Dune</button>
+  			<button type="button" class="chip" data-suggest="cozy mystery">Cozy mysteries</button>
+  			<button type="button" class="chip" data-suggest="Toni Morrison">Toni Morrison</button>
+  			<button type="button" class="chip" data-suggest="space opera">Space opera</button>
+  			<button type="button" class="chip" data-suggest="Jane Austen">Jane Austen</button>
+  		</div>
+  	</div>
   	<ul id="results"></ul>
   	<button type="button" id="load-more" hidden>Load more</button>
   </dialog>
 	<nav id="tab-bar" aria-label="Primary">
 		<div id="sidebar-brand">
-			<span class="brand-icon">📚</span>
+			<span class="brand-mark" aria-hidden="true"></span>
 			<span>Book Search</span>
 		</div>
 		<a href="#/" class="tab" data-route="/">
@@ -74,6 +104,7 @@
 		<a href="#/shelf" class="tab" data-route="/shelf">
 			<svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="3" height="18" rx="1"/><rect x="10.5" y="6" width="3" height="15" rx="1"/><rect x="17" y="3" width="3" height="18" rx="1"/></svg>
 			<span>Shelf</span>
+			<span class="tab-badge" id="shelf-count" hidden></span>
 		</a>
 		<a href="#/genres" class="tab" data-route="/genres">
 			<svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>

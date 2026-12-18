@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { normalizeBook, normalizeSubjectWork, addToShelf, removeFromShelf, toggleRead, isOnShelf } from "../books.js";
+import { normalizeBook, normalizeSubjectWork, addToShelf, removeFromShelf, toggleRead, isOnShelf, titleHue, pickCoverColor, flowPose, dedupeRows } from "../books.js";
 
 let passed = 0;
 function test(name, fn) { fn(); passed += 1; console.log("ok -", name); }
@@ -74,6 +74,44 @@ test("isOnShelf reports whether a key is present", () => {
   const shelf = [{ key: "/works/1" }];
   assert.equal(isOnShelf(shelf, "/works/1"), true);
   assert.equal(isOnShelf(shelf, "/works/999"), false);
+});
+
+test("titleHue is stable and in range", () => {
+  assert.equal(titleHue("Dune"), titleHue("Dune"));
+  assert.notEqual(titleHue("Dune"), titleHue("Emma"));
+  for (const t of ["", "Dune", "A very long title indeed"]) {
+    const h = titleHue(t);
+    assert.ok(h >= 0 && h < 360);
+  }
+});
+
+test("pickCoverColor favors vivid pixels over pale background", () => {
+  const px = [];
+  for (let i = 0; i < 90; i++) px.push(250, 248, 245, 255); // paper white
+  for (let i = 0; i < 10; i++) px.push(200, 30, 30, 255);   // red title
+  const c = pickCoverColor(px);
+  assert.ok(c.r > c.g + 60 && c.r > c.b + 60);
+});
+
+test("pickCoverColor falls back to the average for grey covers", () => {
+  const px = [];
+  for (let i = 0; i < 50; i++) px.push(100, 100, 100, 255);
+  assert.deepEqual(pickCoverColor(px), { r: 100, g: 100, b: 100 });
+  assert.equal(pickCoverColor([0, 0, 0, 0]), null);
+});
+
+test("flowPose is flat in the middle and turned at the edges", () => {
+  assert.deepEqual(flowPose(0.5), { tilt: 0, scale: 1, opacity: 1 });
+  assert.equal(flowPose(0).tilt, -28);
+  assert.equal(flowPose(1).tilt, 28);
+  assert.equal(flowPose(-3).tilt, -28);
+  assert.ok(Math.abs(flowPose(0.2).tilt) < 28 && flowPose(0.2).tilt < 0);
+});
+
+test("dedupeRows keeps a book only in its first row and caps row length", () => {
+  const b = (k) => ({ key: k });
+  const rows = dedupeRows([[b("a"), b("b"), b("c")], [b("b"), b("d"), b("e"), b("f")]], 2, [b("a")]);
+  assert.deepEqual(rows.map((r) => r.map((x) => x.key)), [["b", "c"], ["d", "e"]]);
 });
 
 console.log(`\n${passed} passed`);
