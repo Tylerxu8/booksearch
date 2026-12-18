@@ -1,4 +1,5 @@
-import { normalizeBook, addToShelf, removeFromShelf, toggleRead, isOnShelf, normalizeSubjectWork } from "./books.js";
+import { normalizeBook, addToShelf, removeFromShelf, toggleRead, isOnShelf, normalizeSubjectWork, flowPose, dedupeRows } from "./books.js";
+import { buildCover } from "./covers.js";
 
 const form = document.querySelector("#search-form");
 const input = document.querySelector("#search-input");
@@ -19,18 +20,43 @@ const genreDetailTitle = document.querySelector("#genre-detail-title");
 const genreResultsEl = document.querySelector("#genre-results");
 const genreLoadMoreBtn = document.querySelector("#genre-load-more");
 const genreBackBtn = document.querySelector("#genre-back");
+const searchEmptyEl = document.querySelector("#search-empty");
+const shelfCountEl = document.querySelector("#shelf-count");
+const shelfTab = document.querySelector('#tab-bar [data-route="/shelf"]');
+const heroFan = document.querySelector(".hero-fan");
+const spotlightEl = document.querySelector(".spotlight");
+const spotlightDots = document.querySelector(".spotlight-dots");
+const SPOTLIGHT_COUNT = 5;
+
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+// Runs a DOM update inside a view transition where the browser supports one,
+// so the old and new screens cross-fade instead of swapping instantly.
+function withTransition(update) {
+  if (!document.startViewTransition || reducedMotion.matches) {
+  	update();
+  	return;
+  }
+  document.startViewTransition(update);
+}
 
 const API_URL = "https://openlibrary.org/search.json";
 const routes = ["/", "/shelf", "/genres"];
 const ROUTE_LABELS = { "/": "Home", "/shelf": "My Shelf", "/genres": "Genres" };
 const GENRE_PAGE_SIZE = 20;
-const GENRES = [
+// Home rows 2–4. Picked because their trending lists barely overlap; any book
+// that still repeats is dropped by dedupeRows.
+const HOME_GENRES = [
+  { key: "romance", label: "Romance" },
+  { key: "mystery", label: "Mystery" },
+  { key: "fantasy", label: "Fantasy" },
+];
+const HOME_ROW_SIZE = 10;
+const SEARCH_FIELDS = "key,title,author_name,first_publish_year,cover_i,cover_edition_key";
+const ALL_GENRES = [
   { key: "fiction", label: "Fiction" },
   { key: "fantasy", label: "Fantasy" },
   { key: "mystery", label: "Mystery" },
-];
-const ALL_GENRES = [
-  ...GENRES,
   { key: "romance", label: "Romance" },
   { key: "horror", label: "Horror" },
   { key: "biography", label: "Biography" },
@@ -47,6 +73,7 @@ let results = [];
 let shelf = [];
 let debounceTimer = null;
 let homeRows = [];
+let heroBooks = [];
 let shelfFilter = "all";
 let toastTimer = null;
 let activeGenre = null;
@@ -94,7 +121,7 @@ function closeSearchModal() {
   searchModal.close();
 }
 
-window.addEventListener("hashchange", showRoute);
+window.addEventListener("hashchange", () => withTransition(showRoute));
 showRoute();
 
 function searchUrl(query, page) {
@@ -117,36 +144,31 @@ form.addEventListener("submit", (event) => {
 
 function renderResults() {
   resultsEl.innerHTML = "";
-  for (const book of results) {
-  	resultsEl.appendChild(buildBookCard(book));
-  }
+  results.forEach((book) => resultsEl.appendChild(buildBookCard(book)));
 }
 
 function buildBookCard(book) {
   const card = document.createElement("li");
   card.className = "card";
 
-  const cover = document.createElement("div");
-  cover.className = "card-cover";
-
-  const img = document.createElement("img");
-  img.alt = "";
-  img.src = book.coverId
-    ? `https://covers.openlibrary.org/b/id/${book.coverId}-M.jpg`
-    : "placeholder.png";
-  img.onerror = () => { img.src = "placeholder.png"; };
+  const cover = buildCover(book);
 
   const saved = isOnShelf(shelf, book.key);
   const bookmarkBtn = document.createElement("button");
   bookmarkBtn.type = "button";
   bookmarkBtn.className = saved ? "bookmark-btn add-to-shelf saved" : "bookmark-btn add-to-shelf";
   bookmarkBtn.dataset.key = book.key;
-  bookmarkBtn.disabled = saved;
   bookmarkBtn.setAttribute("aria-pressed", String(saved));
-  bookmarkBtn.setAttribute("aria-label", saved ? "On shelf" : "Add to shelf");
+  bookmarkBtn.setAttribute("aria-label", saved ? "Remove from shelf" : "Add to shelf");
   bookmarkBtn.innerHTML =
     '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg>';
+  cover.append(bookmarkBtn);
 
+  card.append(cover, buildCardInfo(book), buildBuyLink(book));
+  return card;
+}
+
+function buildCardInfo(book) {
   const info = document.createElement("div");
   info.className = "card-info";
 
@@ -154,14 +176,13 @@ function buildBookCard(book) {
   title.textContent = book.title;
 
   const author = document.createElement("p");
-  author.textContent = book.author;
+  author.textContent = book.year ? `${book.author} · ${book.year}` : book.author;
 
   info.append(title, author);
-  cover.append(img, bookmarkBtn, info);
+  return info;
+}
 
-  const actions = document.createElement("div");
-  actions.className = "card-actions";
-
+function buildBuyLink(book) {
   const buyLink = document.createElement("a");
   buyLink.href = book.editionKey
     ? `https://openlibrary.org/books/${book.editionKey}`
@@ -169,11 +190,9 @@ function buildBookCard(book) {
   buyLink.target = "_blank";
   buyLink.rel = "noopener noreferrer";
   buyLink.className = "buy-link";
-  buyLink.textContent = "Buy";
-
-  actions.append(buyLink);
-  card.append(cover, actions);
-  return card;
+  buyLink.textContent = "Buy ↗";
+  buyLink.setAttribute("aria-label", `Buy ${book.title} on Open Library`);
+  return buyLink;
 }
 
 function renderHome() {
@@ -189,7 +208,10 @@ function renderHome() {
   	header.className = "row-header";
 
   	const heading = document.createElement("h2");
-  	heading.textContent = row.label;
+  	const num = document.createElement("span");
+  	num.className = "row-num";
+  	num.textContent = String(i + 1).padStart(2, "0");
+  	heading.append(num, row.label);
 
   	const nav = document.createElement("div");
   	nav.className = "row-nav";
@@ -211,18 +233,48 @@ function renderHome() {
 
   	const list = document.createElement("ul");
   	list.className = "carousel";
-  	for (const book of row.books) {
-  	  list.appendChild(buildBookCard(book));
-  	}
+  	row.books.forEach((book) => list.appendChild(buildBookCard(book)));
 
   	section.append(header, list);
   	homeEl.appendChild(section);
   });
 
+  renderSpotlight();
+
   requestAnimationFrame(() => {
   	homeEl.querySelectorAll(".carousel").forEach((el, i) => {
   		el.scrollLeft = scrollPositions[i] || 0;
+  		updateFlow(el);
   	});
+  });
+}
+
+// Cover-flow fallback. Browsers with scroll timelines do this in CSS (the
+// `flow` keyframes); the rest get the same pose written as custom properties.
+const needsFlowFallback = !CSS.supports("animation-timeline: view()");
+
+function updateFlow(carousel) {
+  if (!needsFlowFallback || reducedMotion.matches) return;
+  const box = carousel.getBoundingClientRect();
+  for (const card of carousel.children) {
+  	const rect = card.getBoundingClientRect();
+  	const progress = (box.right - rect.left) / (box.width + rect.width);
+  	const pose = flowPose(progress);
+  	card.style.setProperty("--flow-tilt", pose.tilt.toFixed(2));
+  	card.style.setProperty("--flow-scale", pose.scale.toFixed(3));
+  	card.style.setProperty("--flow-opacity", pose.opacity.toFixed(3));
+  }
+}
+
+if (needsFlowFallback) {
+  let flowFrame = 0;
+  document.addEventListener("scroll", (event) => {
+  	if (!event.target.matches?.(".carousel")) return;
+  	cancelAnimationFrame(flowFrame);
+  	flowFrame = requestAnimationFrame(() => updateFlow(event.target));
+  }, { capture: true, passive: true });
+  window.addEventListener("resize", () => {
+  	document.querySelectorAll(".carousel").forEach(updateFlow);
   });
 }
 
@@ -268,44 +320,20 @@ function renderShelf() {
     ? shelf
     : shelf.filter((book) => book.status === shelfFilter);
 
-  if (visible.length === 0) {
-  	const empty = document.createElement("li");
-  	empty.className = "empty-state";
-  	empty.textContent = shelf.length === 0
-  	  ? "Your shelf is empty — search for a book to add one."
-  	  : shelfFilter === "read"
-  	    ? "No books marked as read yet."
-  	    : "No books waiting to be read.";
-  	shelfEl.appendChild(empty);
-  }
+  if (visible.length === 0) shelfEl.appendChild(buildShelfEmpty());
 
-  for (const book of visible) {
+  visible.forEach((book) => {
   	const li = document.createElement("li");
   	li.className = "card";
   	if (book.status === "read") li.classList.add("read");
   	li.dataset.key = book.key;
 
-  	const cover = document.createElement("div");
-  	cover.className = "card-cover";
-
-  	const img = document.createElement("img");
-  	img.alt = "";
-  	img.src = book.coverId
-  	  ? `https://covers.openlibrary.org/b/id/${book.coverId}-M.jpg`
-  	  : "placeholder.png";
-  	img.onerror = () => { img.src = "placeholder.png"; };
-
-  	const info = document.createElement("div");
-  	info.className = "card-info";
-
-  	const title = document.createElement("h3");
-  	title.textContent = book.title;
-
-  	const author = document.createElement("p");
-  	author.textContent = book.author;
-
-  	info.append(title, author);
-  	cover.append(img, info);
+  	const cover = buildCover(book);
+  	const stamp = document.createElement("span");
+  	stamp.className = "read-stamp";
+  	stamp.textContent = "Read";
+  	stamp.setAttribute("aria-hidden", "true");
+  	cover.append(stamp);
 
   	const actions = document.createElement("div");
   	actions.className = "card-actions";
@@ -313,27 +341,45 @@ function renderShelf() {
   	const readBtn = document.createElement("button");
   	readBtn.type = "button";
   	readBtn.className = "toggle-read";
-  	readBtn.textContent = book.status === "read" ? "Read" : "Mark read";
+  	readBtn.setAttribute("aria-pressed", String(book.status === "read"));
+  	readBtn.textContent = book.status === "read" ? "✓ Read" : "Mark read";
 
   	const removeBtn = document.createElement("button");
   	removeBtn.type = "button";
   	removeBtn.className = "remove";
   	removeBtn.textContent = "Remove";
 
-  	const buyLink = document.createElement("a");
-  	buyLink.href = book.editionKey
-  	  ? `https://openlibrary.org/books/${book.editionKey}`
-  	  : `https://openlibrary.org${book.key}`;
-  	buyLink.target = "_blank";
-  	buyLink.rel = "noopener noreferrer";
-  	buyLink.className = "buy-link";
-  	buyLink.textContent = "Buy";
-
-  	actions.append(readBtn, removeBtn, buyLink);
-  	li.append(cover, actions);
+  	actions.append(readBtn, removeBtn);
+  	li.append(cover, buildCardInfo(book), actions, buildBuyLink(book));
   	shelfEl.appendChild(li);
-  }
+  });
+
+  shelfCountEl.hidden = shelf.length === 0;
+  shelfCountEl.textContent = shelf.length;
   saveShelf();
+}
+
+function buildShelfEmpty() {
+  const empty = document.createElement("li");
+  empty.className = "empty-state";
+
+  if (shelf.length > 0) {
+  	empty.classList.add("compact");
+  	empty.textContent = shelfFilter === "read"
+  	  ? "Nothing finished yet. Mark a book read when you close the last page."
+  	  : "You've read everything you saved. Time to find more.";
+  	return empty;
+  }
+
+  empty.innerHTML = `
+  	<div class="empty-spines" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+  	<p class="empty-title">Your shelf is waiting.</p>
+  	<p class="empty-body">Tap the bookmark on any cover to save it here, then mark it read when you finish.</p>
+  	<div class="empty-actions">
+  		<button type="button" class="btn-primary" data-open-search>Search books</button>
+  		<a href="#/" class="btn-ghost">Browse trending</a>
+  	</div>`;
+  return empty;
 }
 
 function saveShelf() {
@@ -341,10 +387,11 @@ function saveShelf() {
 }
 
 async function runSearch(query, { append = false } = {}) {
+  searchEmptyEl.hidden = query !== "";
   if (query === "") {
   	results = [];
   	renderResults();
-  	status.textContent = "Search for a book to get started.";
+  	status.textContent = "";
   	loadMoreBtn.hidden = true;
   	return;
   }
@@ -381,24 +428,30 @@ async function loadHome() {
   renderHomeSkeleton();
 
   try {
-  	const [trendingRes, ...genreResList] = await Promise.all([
-  	fetch("https://openlibrary.org/trending/daily.json?limit=10"),
-  	...GENRES.map((g) => fetch(`https://openlibrary.org/subjects/${g.key}.json?limit=10`)),
-  ]);
+  	// Genre rows use search sorted by what's trending in that subject, which
+  	// returns recent books; the plain subject lists are mostly old classics.
+  	// Each request asks for extra books so rows stay full after de-duplication.
+  	const [trendingRes, ...genreLists] = await Promise.all([
+  		fetch(`https://openlibrary.org/trending/daily.json?limit=${SPOTLIGHT_COUNT + HOME_ROW_SIZE + 5}`),
+  		...HOME_GENRES.map(loadHomeGenre),
+  	]);
 
-  	const	trendingData = await trendingRes.json();
-  	const genreDataList = await Promise.all(genreResList.map((r) => r.json()));
+  	const trendingData = await trendingRes.json();
+  	const trending = trendingData.works.map(normalizeBook);
 
-  	homeRows = [
-  		{ label: "Trending", books: trendingData.works.map(normalizeBook) },
-  		...GENRES.map((g, i) => ({
-  			label: g.label,
-  			books: genreDataList[i].works.map(normalizeSubjectWork),
-  		})),
-  	];
+  	// The top trending books go to the hero (fan or picks); no row repeats them.
+  	heroBooks = trending.slice(0, SPOTLIGHT_COUNT);
+  	const rows = dedupeRows(
+  		[trending.slice(SPOTLIGHT_COUNT), ...genreLists],
+  		HOME_ROW_SIZE,
+  		heroBooks
+  	);
+  	const labels = ["Trending", ...HOME_GENRES.map((g) => g.label)];
+  	homeRows = rows.map((books, i) => ({ label: labels[i], books }));
 
   	statusEl.textContent = "";
   	renderHome();
+  	renderHeroFan(heroBooks);
   } catch (error) {
   	console.error(error);
   	statusEl.textContent = "Couldn't load books right now. Refresh to try again.";
@@ -406,27 +459,146 @@ async function loadHome() {
   }
 }
 
+// Phones get "Today's Picks" instead of the cover fan: the top Trending books
+// as big swipeable cards you can buy or save from. styles.css decides which of
+// the two shows, and hides these books from the Trending row on phones.
+function renderSpotlight() {
+  const picks = heroBooks;
+  const scrollLeft = spotlightEl.scrollLeft;
+  spotlightEl.innerHTML = "";
+  spotlightDots.innerHTML = "";
+
+  picks.forEach((book, i) => {
+  	const pick = document.createElement("li");
+  	pick.className = "pick";
+  	pick.dataset.index = i;
+
+  	const cover = buildCover(book, { eager: i === 0, tint: pick });
+
+  	const info = document.createElement("div");
+  	info.className = "pick-info";
+
+  	const label = document.createElement("p");
+  	label.className = "pick-label";
+  	label.textContent = `Pick ${i + 1} / ${picks.length}`;
+
+  	const title = document.createElement("h3");
+  	title.textContent = book.title;
+
+  	const author = document.createElement("p");
+  	author.className = "pick-author";
+  	author.textContent = book.author;
+
+  	const actions = document.createElement("div");
+  	actions.className = "pick-actions";
+
+  	const buy = buildBuyLink(book);
+  	buy.className = "pick-buy";
+  	buy.textContent = "Buy ↗";
+
+  	const saved = isOnShelf(shelf, book.key);
+  	const save = document.createElement("button");
+  	save.type = "button";
+  	save.className = saved ? "pick-save add-to-shelf saved" : "pick-save add-to-shelf";
+  	save.dataset.key = book.key;
+  	save.setAttribute("aria-pressed", String(saved));
+  	save.setAttribute("aria-label", saved ? `Remove ${book.title} from shelf` : `Save ${book.title} to shelf`);
+  	save.innerHTML =
+  	  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg>';
+
+  	actions.append(buy, save);
+  	info.append(label, title, author, actions);
+  	pick.append(cover, info);
+  	spotlightEl.appendChild(pick);
+
+  	const dot = document.createElement("button");
+  	dot.type = "button";
+  	dot.className = i === 0 ? "spotlight-dot active" : "spotlight-dot";
+  	dot.dataset.index = i;
+  	dot.setAttribute("aria-label", `Go to pick ${i + 1}`);
+  	spotlightDots.appendChild(dot);
+  });
+
+  spotlightEl.scrollLeft = scrollLeft;
+  if (picks.length) observeSpotlight();
+}
+
+let spotlightObserver = null;
+
+// Lights the dot of whichever card is mostly in view.
+function observeSpotlight() {
+  spotlightObserver?.disconnect();
+  spotlightObserver = new IntersectionObserver((entries) => {
+  	for (const entry of entries) {
+  	  // isIntersecting is true for the peeking card too, so check how much shows.
+  	  if (entry.intersectionRatio < 0.6) continue;
+  	  const index = entry.target.dataset.index;
+  	  spotlightDots.querySelectorAll(".spotlight-dot").forEach((dot) => {
+  	  	dot.classList.toggle("active", dot.dataset.index === index);
+  	  });
+  	}
+  }, { root: spotlightEl, threshold: 0.6 });
+  spotlightEl.querySelectorAll(".pick").forEach((pick) => spotlightObserver.observe(pick));
+}
+
+spotlightDots.addEventListener("click", (event) => {
+  const dot = event.target.closest(".spotlight-dot");
+  if (!dot) return;
+  spotlightEl.children[dot.dataset.index]?.scrollIntoView({
+  	inline: "start",
+  	block: "nearest",
+  	behavior: reducedMotion.matches ? "auto" : "smooth",
+  });
+});
+
+function renderHeroFan(books) {
+  heroFan.innerHTML = "";
+  books
+    .filter((b) => b.coverId)
+    .slice(0, 5)
+    .forEach((book, i) => {
+    	const cover = buildCover(book, { eager: true });
+    	cover.style.setProperty("--n", i);
+    	heroFan.appendChild(cover);
+    });
+}
+
+// `sort=trending` works on Open Library's search but isn't in its API docs, so
+// if it ever stops working, fall back to the plain subject list for that row.
+async function loadHomeGenre(genre) {
+  const count = HOME_ROW_SIZE + 8;
+  try {
+  	const res = await fetch(`${API_URL}?q=subject:${genre.key}&sort=trending&limit=${count}&fields=${SEARCH_FIELDS}`);
+  	if (!res.ok) throw new Error(`status ${res.status}`);
+  	const docs = (await res.json()).docs;
+  	if (docs?.length) return docs.map(normalizeBook);
+  } catch (error) {
+  	console.warn(`Trending search failed for ${genre.key}; using the subject list.`, error);
+  }
+  const res = await fetch(`https://openlibrary.org/subjects/${genre.key}.json?limit=${count}`);
+  return (await res.json()).works.map(normalizeSubjectWork);
+}
+
 loadHome();
 
 function renderGenreList() {
   genreListEl.innerHTML = "";
-  for (const genre of ALL_GENRES) {
+  ALL_GENRES.forEach((genre, i) => {
   	const tile = document.createElement("button");
   	tile.type = "button";
-  	tile.className = "genre-tile";
+  	// Cycle the six spot inks (.spot-0 … .spot-5 in styles.css).
+  	tile.className = `genre-tile spot-${i % 6}`;
   	tile.dataset.genre = genre.key;
   	tile.textContent = genre.label;
   	genreListEl.appendChild(tile);
-  }
+  });
 }
 
 renderGenreList();
 
 function renderGenreResults() {
   genreResultsEl.innerHTML = "";
-  for (const book of genreBooks) {
-  	genreResultsEl.appendChild(buildBookCard(book));
-  }
+  genreBooks.forEach((book) => genreResultsEl.appendChild(buildBookCard(book)));
 }
 
 async function loadGenreBooks() {
@@ -455,17 +627,22 @@ function openGenre(genreKey) {
   genreWorkCount = 0;
   genreBooks = [];
 
-  genreDetailTitle.textContent = genre.label;
-  genreListView.hidden = true;
-  genreDetailView.hidden = false;
+  withTransition(() => {
+  	genreDetailTitle.textContent = genre.label;
+  	genreListView.hidden = true;
+  	genreDetailView.hidden = false;
+  	renderGenreResults();
+  });
 
   loadGenreBooks();
 }
 
 function closeGenre() {
   activeGenre = null;
-  genreDetailView.hidden = true;
-  genreListView.hidden = false;
+  withTransition(() => {
+  	genreDetailView.hidden = true;
+  	genreListView.hidden = false;
+  });
 }
 
 genreListEl.addEventListener("click", (event) => {
@@ -501,16 +678,76 @@ document.addEventListener("click", (event) => {
   const book =
     results.find((b) => b.key === key) ||
     homeRows.flatMap((row) => row.books).find((b) => b.key === key) ||
+    heroBooks.find((b) => b.key === key) ||
     genreBooks.find((b) => b.key === key);
   if (!book) return;
 
-  shelf = addToShelf(shelf, book, Date.now());
+  const adding = !isOnShelf(shelf, key);
+  if (adding) {
+  	flyToShelf(event.target.closest(".card-cover") || event.target.closest(".pick")?.querySelector(".card-cover"));
+  	shelf = addToShelf(shelf, book, Date.now());
+  	showToast(`Added "${book.title}" to shelf`);
+  } else {
+  	shelf = removeFromShelf(shelf, key);
+  	showToast(`Removed "${book.title}" from shelf`);
+  }
+
+  const container = event.target.closest("ul");
   renderShelf();
   renderResults();
   renderHome();
   renderGenreResults();
-  showToast(`Added "${book.title}" to shelf`);
+
+  // The re-render replaced the button, so find its replacement and pop it.
+  const fresh = (container?.isConnected ? container : document)
+    .querySelector(`.add-to-shelf[data-key="${CSS.escape(key)}"]`);
+  fresh?.classList.add(adding ? "pop" : "unpop");
 });
+
+// A copy of the cover arcs from the card to the Shelf tab, then the tab bumps.
+function flyToShelf(coverEl) {
+  if (!coverEl || reducedMotion.matches || !coverEl.animate) {
+  	bumpShelfTab();
+  	return;
+  }
+  const from = coverEl.getBoundingClientRect();
+  const to = shelfTab.querySelector(".tab-icon").getBoundingClientRect();
+
+  const ghost = coverEl.cloneNode(true);
+  ghost.querySelector(".bookmark-btn")?.remove();
+  ghost.classList.add("fly-ghost");
+  Object.assign(ghost.style, {
+  	left: `${from.left}px`,
+  	top: `${from.top}px`,
+  	width: `${from.width}px`,
+  	height: `${from.height}px`,
+  });
+  // Inside the open search dialog, the ghost has to live in the dialog too,
+  // or it would draw underneath the dialog's backdrop.
+  (coverEl.closest("dialog[open]") || document.body).appendChild(ghost);
+
+  const dx = to.left + to.width / 2 - (from.left + from.width / 2);
+  const dy = to.top + to.height / 2 - (from.top + from.height / 2);
+  const scale = Math.max(to.width / from.width, 0.08);
+
+  ghost.animate(
+  	[
+  	  { transform: "translate(0, 0) scale(1) rotate(0deg)", opacity: 1 },
+  	  { transform: `translate(${dx * 0.45}px, ${dy * 0.45 - 80}px) scale(0.6) rotate(-8deg)`, opacity: 1, offset: 0.45 },
+  	  { transform: `translate(${dx}px, ${dy}px) scale(${scale}) rotate(4deg)`, opacity: 0.2 },
+  	],
+  	{ duration: 650, easing: "cubic-bezier(0.5, 0, 0.3, 1)" }
+  ).finished.then(() => {
+  	ghost.remove();
+  	bumpShelfTab();
+  });
+}
+
+function bumpShelfTab() {
+  shelfTab.classList.remove("bump");
+  void shelfTab.offsetWidth; // restart the animation if it's already running
+  shelfTab.classList.add("bump");
+}
 
 shelfEl.addEventListener("click", (event) => {
   const li = event.target.closest("li");
@@ -520,6 +757,8 @@ shelfEl.addEventListener("click", (event) => {
   if (event.target.matches(".toggle-read")) {
   	shelf = toggleRead(shelf, key);
   	renderShelf();
+  	const card = shelfEl.querySelector(`li[data-key="${CSS.escape(key)}"]`);
+  	if (card?.classList.contains("read")) card.classList.add("just-read");
   }
   if (event.target.matches(".remove")) {
   	const removed = shelf.find((b) => b.key === key);
@@ -538,7 +777,7 @@ shelfFiltersEl.addEventListener("click", (event) => {
   shelfFiltersEl.querySelectorAll(".filter-btn").forEach((btn) => {
   	btn.classList.toggle("active", btn.dataset.filter === shelfFilter);
   });
-  renderShelf();
+  withTransition(renderShelf);
 });
 
 input.addEventListener("input", (event) => {
@@ -557,6 +796,19 @@ clearSearchBtn.addEventListener("click", () => {
 });
 
 searchTrigger.addEventListener("click", openSearchModal);
+
+document.addEventListener("click", (event) => {
+  if (event.target.closest("[data-open-search]")) openSearchModal();
+});
+
+searchEmptyEl.addEventListener("click", (event) => {
+  const chip = event.target.closest("[data-suggest]");
+  if (!chip) return;
+  input.value = chip.dataset.suggest;
+  clearSearchBtn.hidden = false;
+  clearTimeout(debounceTimer);
+  runSearch(input.value);
+});
 
 searchModal.addEventListener("close", () => {
   searchTrigger.classList.remove("active");
